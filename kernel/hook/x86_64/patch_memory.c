@@ -55,7 +55,6 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
     pgd = pgd_offset(mm, addr);
     if (pgd_none(*pgd) || pgd_bad(*pgd))
         goto fail;
-    pr_info("pgd of 0x%lx p=0x%lx v=0x%lx", addr, (uintptr_t)pgd, (uintptr_t)pgd_val(*pgd));
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
     p4d = p4d_offset(pgd, addr);
@@ -137,6 +136,7 @@ struct patch_text_info {
     int flags;
 };
 
+// Runs under stop_machine; propagate errors without console output.
 static int ksu_patch_text_nosync(void *dst, void *src, size_t len, int flags)
 {
     pr_info("patch dst=0x%lx src=0x%lx len=%ld\n", (unsigned long)dst, (unsigned long)src, len);
@@ -148,7 +148,6 @@ static int ksu_patch_text_nosync(void *dst, void *src, size_t len, int flags)
     unsigned long phy = phys_from_virt(p, &phy_err);
     if (phy_err) {
         ret = phy_err;
-        pr_err("failed to find phy addr for patch dst addr 0x%lx\n", p);
         goto err;
     }
     pr_info("phy addr for patch 0x%lx: 0x%lx\n", p, phy);
@@ -204,6 +203,7 @@ static int ksu_patch_text_cb(void *arg)
 
 int ksu_patch_text(void *dst, void *src, size_t len, int flags)
 {
+    int ret;
     struct patch_text_info info = {
         .dst = dst,
         .src = src,
@@ -212,7 +212,10 @@ int ksu_patch_text(void *dst, void *src, size_t len, int flags)
         .flags = flags,
     };
 
-    return stop_machine(ksu_patch_text_cb, &info, cpu_online_mask);
+    ret = stop_machine(ksu_patch_text_cb, &info, cpu_online_mask);
+    if (ret)
+        pr_err("failed to patch kernel address 0x%lx: %d\n", (unsigned long)dst, ret);
+    return ret;
 }
 
 // TODO:

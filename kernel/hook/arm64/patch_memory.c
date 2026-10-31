@@ -100,11 +100,6 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
         pr_info("Address 0x%lx maps to a PUD-level huge page\n", addr);
         return __pud_to_phys(*pud) + ((addr & ~PUD_MASK));
     }
-#elif defined(pud_sect)
-    if (pud_sect(*pud)) {
-        pr_info("Address 0x%lx maps to a PUD-level huge page\n", addr);
-        return __pud_to_phys(*pud) + ((addr & ~PUD_MASK));
-    }
 #endif
 
     pmd = pmd_offset(pud, addr);
@@ -270,6 +265,7 @@ static int ksu_patch_text_nosync_vmap(struct patch_text_info *info)
 // not a big problem because we are in stop_machine.
 // ^1: https://github.com/NothingOSS/android_kernel_device_modules_6.1_nothing_mt6878/blob/957dac185efe46cbf6336b0fff9516d84c8cd78f/drivers/misc/mediatek/mkp/mkp_main.c#L29
 // ^2: https://github.com/torvalds/linux/commit/c0eb315ad9719e41ce44708455cc69df7ac9f3f8
+// Runs under stop_machine; propagate errors without console output.
 static int ksu_patch_text_nosync(void *dst, void *src, size_t len, int flags)
 {
     pr_info("patch dst=0x%lx src=0x%lx len=%ld\n", (unsigned long)dst, (unsigned long)src, len);
@@ -281,7 +277,6 @@ static int ksu_patch_text_nosync(void *dst, void *src, size_t len, int flags)
     unsigned long phy = phys_from_virt(p, &phy_err);
     if (phy_err) {
         ret = phy_err;
-        pr_err("failed to find phy addr for patch dst addr 0x%lx\n", p);
         goto err;
     }
     pr_info("phy addr for patch 0x%lx: 0x%lx\n", p, phy);
@@ -319,10 +314,6 @@ err:
 static int ksu_patch_text_cb(void *arg)
 {
     struct patch_text_info *pp = arg;
-    void *dst = pp->dst, *src = pp->src;
-    size_t len = pp->len;
-    int flags = pp->flags;
-
     int ret = 0;
 
     /* The last CPU becomes master */
@@ -330,7 +321,7 @@ static int ksu_patch_text_cb(void *arg)
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
         ret = ksu_patch_text_nosync_vmap(pp);
 #else
-        ret = ksu_patch_text_nosync(dst, src, len, flags);
+        ret = ksu_patch_text_nosync(pp->dst, pp->src, pp->len, pp->flags);
 #endif
         /* Notify other processors with an additional increment. */
         atomic_inc(&pp->cpu_count);
@@ -345,33 +336,28 @@ static int ksu_patch_text_cb(void *arg)
 
 int ksu_patch_text(void *dst, void *src, size_t len, int flags)
 {
+    int ret;
     struct patch_text_info info = {
         .dst = dst,
         .src = src,
         .len = len,
         .cpu_count = ATOMIC_INIT(0),
         .flags = flags,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
-        .vmap_base = NULL,
-        .writable_addr = NULL,
-#endif
     };
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
-    int ret;
-
     ret = ksu_prepare_patch_vmap(&info);
     if (ret)
         return ret;
+#endif
 
     ret = stop_machine(ksu_patch_text_cb, &info, cpu_online_mask);
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
     vunmap(info.vmap_base);
+#endif
 
     return ret;
-#else
-    return stop_machine(ksu_patch_text_cb, &info, cpu_online_mask);
-#endif
 }
 
 /*
