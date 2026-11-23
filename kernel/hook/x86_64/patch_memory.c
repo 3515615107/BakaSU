@@ -39,7 +39,7 @@
 
 // Translate a kernel virtual address to a physical address by walking the
 // init_mm page tables.
-unsigned long phys_from_virt(unsigned long addr, int *err)
+phys_addr_t phys_from_virt(unsigned long addr, int *err)
 {
     struct mm_struct *mm = &init_mm;
     pgd_t *pgd;
