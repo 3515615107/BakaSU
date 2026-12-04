@@ -194,6 +194,9 @@ static ssize_t my_write_context(struct file *file, char *buf, size_t size)
     if (likely(ksu_get_uid_t(current_uid()) < 10000)) {
         return orig_context_write(file, buf, size);
     }
+    if (strstr(buf, "u:r:adbroot:s0")) {
+        return -EINVAL;
+    }
     char *canon = NULL;
     u32 sid, len;
     ssize_t length;
@@ -249,6 +252,12 @@ static ssize_t my_write_access(struct file *file, char *buf, size_t size)
     u16 tclass;
     struct av_decision avd;
     ssize_t length;
+
+    if ((strstr(buf, "u:r:shell:s0") && strstr(buf, "u:r:su:s0")) || strstr(buf, "u:r:fsck_untrusted:s0") ||
+        strstr(buf, "u:r:adbroot:s0")) {
+        length = -EINVAL;
+        goto out;
+    }
 
     length = ksu_avc_has_perm_compat(current_sid(), SECINITSID_SECURITY, SECCLASS_SECURITY, SECURITY__COMPUTE_AV, NULL);
     if (length)
@@ -376,6 +385,10 @@ int __nocfi ksu_handle_selinux_setprocattr(struct task_struct *p, char *name, vo
         if (str[size - 1] == '\n') {
             str[size - 1] = 0;
             size--;
+        }
+        // value from proc_pid_attr_write() is not NUL-terminated, use strnstr
+        if (strnstr(str, "u:r:adbroot:s0", size)) {
+            return -EINVAL;
         }
         error = security_context_to_sid_live(value, size, &sid);
         if (error) {
